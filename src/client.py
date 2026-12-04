@@ -4,6 +4,16 @@ from src.config import LLMConfig
 from dataclasses import dataclass
 import time
 
+@dataclass
+class LLMResponse:
+    """Structured response containing assistant content and execution metrics"""
+
+    content: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    latency_seconds: float
+    model: str
 
 class LLMClient:
     """Stateless HTTP client for interacting with the LLM API."""
@@ -38,11 +48,12 @@ class LLMClient:
         }
 
     
-    def complete(self, messages: list[dict[str, str]]) -> str:
-        """Send messages to /chat/completions and return the asssistant text response."""
+    def complete(self, messages: list[dict[str, str]]) -> LLMResponse:
+        """Send messages to /chat/completions and return the asssistant text response with usage metrics."""
         payload = self.build_payload(messages)
         headers = self._build_headers()
 
+        start_time = time.perf_counter()
         with httpx.Client(timeout=self.config.timeout_seconds) as client:
             response = client.post(
                 self.config.base_url,
@@ -51,9 +62,28 @@ class LLMClient:
             )
         response.raise_for_status()
         data = response.json()
+        latency_seconds = time.perf_counter() - start_time
 
-        return data["choices"][0]["message"]["content"]
-        
+        message = data["choices"][0]["message"]
+        content = message.get("content")
+        if content is None:
+            raise ValueError(f"Empty assistant content. Full message: {message}")
+
+        usage = data.get("usage", {})
+        prompt_tokens = int(usage.get("prompt_tokens", 0))
+        completion_tokens = int(usage.get("completion_tokens", 0))
+        total_tokens = int(usage.get("total_tokens", 0))
+        resolved_model = str(data.get("model", self.config.model))
+
+        return LLMResponse(
+            content=content,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            latency_seconds=latency_seconds,
+            model=resolved_model,
+        )
+
 
 class SimpleChatSession:
     """Maintains multi-turn conversation history on top of a stateless LLMClient."""
@@ -64,24 +94,14 @@ class SimpleChatSession:
             {"role": "system", "content": system_prompt}
         ]
 
-    def send(self, user_input: str) -> str:
+    def send(self, user_input: str) -> LLMResponse:
         """Append user input, query the model with full history, and store reply"""
         cleaned_input = user_input.strip()
         if not cleaned_input:
             raise ValueError("user_input must not be empty")
 
         self.messages.append({"role": "user", "content": cleaned_input})
-        reply = self.client.complete(self.messages)
-        self.messages.append({"role": "assistant", "content": reply})
-        return reply
+        response = self.client.complete(self.messages)
+        self.messages.append({"role": "assistant", "content": response.content})
+        return response
 
-@dataclass
-class LLMResponse:
-    """Structured response containing assistant content and execution metrics"""
-
-    content: str
-    prompt_tokens: int
-    completion_tokens: int
-    total_tokens: int
-    latency_seconds: float
-    model: str
