@@ -4,7 +4,14 @@ from src.config import LLMConfig
 from dataclasses import dataclass
 import time
 
-@dataclass
+class LLMClientError(Exception):
+    """Custom exception for LLMClient errors."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+@dataclass(frozen=True)
 class LLMResponse:
     """Structured response containing assistant content and execution metrics"""
 
@@ -54,26 +61,53 @@ class LLMClient:
         headers = self._build_headers()
 
         start_time = time.perf_counter()
-        with httpx.Client(timeout=self.config.timeout_seconds) as client:
-            response = client.post(
-                self.config.base_url,
-                headers=headers,
-                json=payload,
-            )
-        response.raise_for_status()
-        data = response.json()
+        try:
+            with httpx.Client(timeout=self.config.timeout_seconds) as client:
+                response = client.post(
+                    self.config.base_url,
+                    headers=headers,
+                    json=payload,
+                )
+            response.raise_for_status()
+        except httpx.TimeoutException as exc:
+            raise LLMClientError(
+                f"LLM request timed out after {self.config.timeout_seconds}s."
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            body_preview = exc.response.text[:300]
+            raise LLMClientError(
+                f"LLM HTTP error {status}: {body_preview}",
+                status_code=status,
+            ) from exc
+        except httpx.RequestError as exc:
+            raise LLMClientError(f"LLM network error: {exc}") from exc
+        
         latency_seconds = time.perf_counter() - start_time
 
-        message = data["choices"][0]["message"]
-        content = message.get("content")
-        if content is None:
-            raise ValueError(f"Empty assistant content. Full message: {message}")
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise LLMClientError("LLM response body is not valid JSON.") from exc
+        
+        try:
+            message = data["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise LLMClientError(f"Unexpected LLM response structure: {data}") from exc
 
-        usage = data.get("usage", {})
-        prompt_tokens = int(usage.get("prompt_tokens", 0))
-        completion_tokens = int(usage.get("completion_tokens", 0))
-        total_tokens = int(usage.get("total_tokens", 0))
-        resolved_model = str(data.get("model", self.config.model))
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise LLMClientError(f"Empty or non-string assistant content: {message}")
+
+
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
+        completion_tokens = int(usage.get("completion_tokens", 0) or 0)
+        total_tokens = int(
+            usage.get("total_tokens", prompt_tokens + completion_tokens)
+            or (prompt_tokens + completion_tokens)
+        )
+        resolved_model = str(data.get("model") or self.config.model)
 
         return LLMResponse(
             content=content,

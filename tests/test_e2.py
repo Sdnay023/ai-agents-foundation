@@ -20,9 +20,10 @@ def main() -> None:
         {"role": "user", "content": "In french, explain in 2 sentences why LLM APIs are stateless."},
     ]
 
-    reply = client.complete(messages)
+    response = client.complete(messages)
     print("Assistant reply:")
-    print(reply)
+    print(response.content)
+    print(f"Metrics: model={response.model}, tokens={response.total_tokens}, latency={response.latency_seconds:.2f}s")
 
 
 if __name__ == "__main__":

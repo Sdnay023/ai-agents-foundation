@@ -31,10 +31,10 @@ def main() -> None:
         print(f"User: {user_input}")
 
         start_time = time.perf_counter()
-        reply = session.send(user_input)
+        response = session.send(user_input)
         elapsed_seconds = time.perf_counter() - start_time
 
-        print(f"Assistant ({elapsed_seconds:.2f}s): {reply}")
+        print(f"Assistant ({elapsed_seconds:.2f}s): {response.content}")
         print(f"History messages count: {len(session.messages)}")
 
 
